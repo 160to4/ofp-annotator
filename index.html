@@ -2663,9 +2663,17 @@ fileInput.addEventListener("change", async (e) => {
                         ? (tokens[i - 6] || null)
                         : before5Token;
 
+                // Waypoint time (hh.mm). A VOR / NDB row starts with its
+                // frequency ("DHB 114.45 04.01 0.00 ..."), so take the first
+                // hh.mm value rather than the first 5 characters.
+                const vwsTime = before2
+                    ? (before2.match(/(?<![\d.])(\d{2}\.\d{2})(?![\d.])/)?.[1] ||
+                       before2.slice(0, 5))
+                    : null;
+
                 results.push({
                     page: p,
-                    before2: before2 ? before2.slice(0, 5) : null,
+                    before2: vwsTime,
                     before5: before5,
                     match: token
                 });

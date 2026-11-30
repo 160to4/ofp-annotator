@@ -6268,6 +6268,89 @@ function analyseWindShiftTailwind(periods, runway) {
     return alerts;
 }
 
+///TAILWIND ONLY WHEN CERTAIN AT THE RELEVANT TIME
+// Collects every wind that can apply at `time`:
+//   - the prevailing wind: TAF base, changed by every FM / BECMG that has
+//     started by then (a BECMG still in progress gives both the old and the
+//     new wind),
+//   - every TEMPO / INTER / PROB group valid at that time,
+//   - the current observation (SA), if includeSA.
+// A tailwind is reported only when EVERY one of those winds gives a tailwind
+// of TAILWIND_LIMIT_KT or more on the planned runway. If any applicable wind
+// favours the runway (or is calm / variable), nothing is reported.
+function analyseCertainTailwind(periods, time, runway, includeSA) {
+    const heading = runwayHeading(runway);
+    const TAILWIND_LIMIT_KT = 5;
+
+    if (heading === null || !periods || !time)
+        return [];
+
+    const t = time.getTime();
+    const started = p => p.validFrom && p.validFrom.getTime() <= t;
+    const notEnded = p => !p.validTo || t <= p.validTo.getTime();
+
+    const labelOf = p =>
+        p.type === "SA" || p.type === "FT" ? p.type :
+        p.type === "FM" ? `FM${p.validFromText || ""}` :
+        p.validFromText && p.validToText
+            ? `${p.type} ${p.validFromText}/${p.validToText}`
+            : p.type;
+
+    // prevailing wind, in time order
+    const ft = periods.find(p => p.type === "FT" && started(p) && notEnded(p) && p.wind);
+    if (!ft) return [];
+
+    const changes = periods
+        .filter(p => (p.type === "FM" || p.type === "BECMG") && p.wind && started(p))
+        .sort((a, b) => a.validFrom - b.validFrom);
+
+    let candidates = [ft];
+
+    for (const c of changes) {
+        const inProgress =
+            c.type === "BECMG" && c.validTo && t < c.validTo.getTime();
+
+        // a finished change replaces the wind; one in progress adds to it
+        candidates = inProgress ? [...candidates, c] : [c];
+    }
+
+    const prevailing = candidates[candidates.length - 1];
+
+    // temporary groups valid at the time
+    for (const p of periods) {
+        if (!/^(TEMPO|INTER|PROB30|PROB40)$/.test(p.type)) continue;
+        if (!p.wind || !started(p) || !p.validTo || t > p.validTo.getTime()) continue;
+        candidates.push(p);
+    }
+
+    if (includeSA) {
+        const sa = periods.find(p => p.type === "SA" && p.wind);
+        if (sa) candidates.push(sa);
+    }
+
+    let minTail = Infinity;
+
+    for (const p of candidates) {
+        const w = parseWind(p.wind, p.other);
+
+        // calm / variable: can't be called a tailwind for certain
+        if (!w || w.direction === null || w.speed === 0) return [];
+
+        let diff = Math.abs(w.direction - heading);
+        if (diff > 180) diff = 360 - diff;
+
+        const tail = Math.round(-w.speed * Math.cos(diff * Math.PI / 180));
+        if (tail < TAILWIND_LIMIT_KT) return [];   // this wind favours the runway
+
+        minTail = Math.min(minTail, tail);
+    }
+
+    return [{
+        severity: "caution",
+        text: `RWY${runway} tailwind ${minTail}KT (${labelOf(prevailing)} ${prevailing.wind}) - potential RWY change`
+    }];
+}
+
 ///TEMPERATURE ANALYSIS
 // Moisture present in any of the given METAR/TAF periods?
 // Matches precipitation, mist/fog, showers, thunderstorms, freezing types.
@@ -6767,10 +6850,12 @@ if (depApplicable) {
         depApplicable.base,
         runwayHeading(departureRunway)
     ).concat(
-        // current observation + every forecast group valid at departure
-        analyseWindShiftTailwind(
-            depApplicable.all,
-            departureRunway
+        // only when every wind that can apply at departure is a tailwind
+        analyseCertainTailwind(
+            departureForecast,
+            depDateTime,
+            departureRunway,
+            true
         )
     );
 
@@ -6806,12 +6891,13 @@ if (destApplicable) {
         destApplicable.base,
         runwayHeading(arrivalRunway)
     ).concat(
-        // every forecast group applicable at arrival (TAF, FM, BECMG,
-        // TEMPO, PROB). The current observation is left out: it is hours
-        // before arrival.
-        analyseWindShiftTailwind(
-            (destApplicable.all || []).filter(p => p && p.type !== "SA"),
-            arrivalRunway
+        // only when every wind that can apply at arrival is a tailwind.
+        // The current observation is left out: it is hours before arrival.
+        analyseCertainTailwind(
+            destinationForecast,
+            arrDateTime,
+            arrivalRunway,
+            false
         )
     );
 

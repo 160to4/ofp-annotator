@@ -6120,6 +6120,12 @@ function parseWind(windString, other = []) {
         }
     }
 
+    // MPS winds (China, Russia ...) -> knots, so the kt limits apply
+    if (/MPS$/.test(windString)) {
+        result.speed = Math.round(result.speed * 1.944);
+        if (result.gust !== null) result.gust = Math.round(result.gust * 1.944);
+    }
+
     // Direction variation (240V310)
     const vr = other.find(x => /^\d{3}V\d{3}$/.test(x));
 
@@ -6187,18 +6193,22 @@ function analyseWind(period, runwayHeading) {
     }
 
     // -------------------
-    // Crosswind
+    // Crosswind: the real crosswind component on the planned runway
     // -------------------
-    if (wind.direction !== null && wind.speed >= 10) {
+    const CROSSWIND_LIMIT_KT = 15;
+
+    if (wind.direction !== null && runwayHeading !== null && runwayHeading !== undefined) {
         let diff = Math.abs(wind.direction - runwayHeading);
 
         if (diff > 180)
             diff = 360 - diff;
 
-        if (diff > 60) {
+        const crosswind = Math.round(wind.speed * Math.sin(diff * Math.PI / 180));
+
+        if (crosswind >= CROSSWIND_LIMIT_KT) {
             alerts.push({
                 severity: "caution",
-                text: `Crosswind (${diff}° off runway)`
+                text: `Crosswind ${crosswind} kt`
             });
         }
     }
@@ -6206,8 +6216,9 @@ function analyseWind(period, runwayHeading) {
     return alerts;
 }
 
-///WIND SHIFT -> POSSIBLE RUNWAY CHANGE
-// Lasting wind changes (BECMG / FM) that give a tailwind on the planned runway.
+///TAILWIND ON THE PLANNED RUNWAY -> POSSIBLE RUNWAY CHANGE
+// Any applicable group (SA, FT, FM, BECMG, TEMPO, INTER, PROB) whose wind
+// gives a tailwind of TAILWIND_LIMIT_KT or more on the planned runway.
 function analyseWindShiftTailwind(periods, runway) {
     const alerts = [];
     const heading = runwayHeading(runway);
@@ -6216,12 +6227,10 @@ function analyseWindShiftTailwind(periods, runway) {
         return alerts;
 
     const TAILWIND_LIMIT_KT = 5;
+    const seen = new Set();
 
     for (const period of periods) {
         if (!period || !period.wind)
-            continue;
-
-        if (period.type !== "BECMG" && period.type !== "FM")
             continue;
 
         const wind = parseWind(period.wind, period.other);
@@ -6239,14 +6248,20 @@ function analyseWindShiftTailwind(periods, runway) {
         const tailwind = Math.round(-component);
 
         if (tailwind >= TAILWIND_LIMIT_KT) {
-            const label = period.type === "FM"
-                ? `FM${period.validFromText}`
-                : `BECMG ${period.validFromText}/${period.validToText}`;
+            const t = period.type;
+            const label =
+                t === "SA" || t === "FT" ? t :
+                t === "FM" ? `FM${period.validFromText || ""}` :
+                period.validFromText && period.validToText
+                    ? `${t} ${period.validFromText}/${period.validToText}`
+                    : t;
 
-            alerts.push({
-                severity: "caution",
-                text: `RWY${runway} tailwind ${tailwind}KT with ${label} ${period.wind} - potential RWY change`
-            });
+            const text = `RWY${runway} tailwind ${tailwind}KT (${label} ${period.wind}) - potential RWY change`;
+
+            if (!seen.has(text)) {
+                seen.add(text);
+                alerts.push({ severity: "caution", text });
+            }
         }
     }
 
@@ -6751,6 +6766,12 @@ if (depApplicable) {
     depWind = analyseWind(
         depApplicable.base,
         runwayHeading(departureRunway)
+    ).concat(
+        // current observation + every forecast group valid at departure
+        analyseWindShiftTailwind(
+            depApplicable.all,
+            departureRunway
+        )
     );
 
     depTemp = analyseTemperature(
@@ -6785,8 +6806,11 @@ if (destApplicable) {
         destApplicable.base,
         runwayHeading(arrivalRunway)
     ).concat(
+        // every forecast group applicable at arrival (TAF, FM, BECMG,
+        // TEMPO, PROB). The current observation is left out: it is hours
+        // before arrival.
         analyseWindShiftTailwind(
-            destApplicable.overlays,
+            (destApplicable.all || []).filter(p => p && p.type !== "SA"),
             arrivalRunway
         )
     );

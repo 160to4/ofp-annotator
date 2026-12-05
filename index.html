@@ -2998,6 +2998,7 @@ fileInput.addEventListener("change", async (e) => {
 
             legsClbDesMatches.push({
                 page: p,
+                pos: p * 100000 + i,
                 index: waypointIndex,
                 phase: m[1] === "CLB" ? "CLB" : "DES",
                 waypoint,
@@ -3006,6 +3007,46 @@ fileInput.addEventListener("change", async (e) => {
                 nextFL: null
             });
         }
+    }
+
+    // Step climbs / descents en route also show CLB / DSC: mark them, so the
+    // CLB / DES forecast wind trend only uses the initial climb (up to and
+    // including the TOC row) and the final descent (after the last row at a
+    // cruise level, FL200 or above; TOD is not used as some OFPs print it at
+    // the end of the STAR). They stay in the list for the per-waypoint
+    // forecast wind annotations.
+    {
+        let tocPos = null;
+
+        for (let p = legsStartPage; p <= legsEndPage && tocPos === null; p++) {
+            const tokens = pages[p - 1].tokens;
+
+            for (let i = 0; i < tokens.length; i++) {
+                if (cleanLegsWaypoint(tokens[i]) === "TOC") { tocPos = p * 100000 + i; break; }
+            }
+        }
+
+        let todPos = null;
+        for (const w of legsWaypointMatches) {
+            if (w.flightLevel === null || Number(w.flightLevel) < 200 || w.index < 0) continue;
+            const k = w.page * 100000 + w.index;
+            if (todPos === null || k > todPos) todPos = k;
+        }
+
+        let tocRowTaken = false;
+
+        for (const c of legsClbDesMatches) {
+            if (c.phase === "CLB") {
+                if (tocPos === null || c.pos < tocPos) c.step = false;
+                else if (!tocRowTaken) { c.step = false; tocRowTaken = true; }   // the TOC row itself
+                else c.step = true;
+            } else {
+                c.step = todPos !== null && c.pos < todPos;
+            }
+        }
+
+        const steps = legsClbDesMatches.filter(c => c.step);
+        if (steps.length) console.log("CLB/DES legs: step climb / descent rows left out of the trend:", steps.map(c => `${c.phase} ${c.waypoint}`));
     }
 
     // Flight levels either side of each CLB / DES waypoint (from the normal
@@ -8852,7 +8893,7 @@ if (initDestPages.length) {
 // level (first ... last, evenly spaced), the HW/TW component is worked out
 // per level, then the trend is read from first level to last level.
 function analyseClimbDescentWinds(phase, winds) {
-    const legs = legsClbDesMatches.filter(w => w.phase === phase);
+    const legs = legsClbDesMatches.filter(w => w.phase === phase && !w.step);
 
     if (!legs.length || !winds || !winds.length) {
         return null;

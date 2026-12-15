@@ -5328,6 +5328,96 @@ function shouldHighlightNotam(notam) {
     return hasGroupA && hasGroupB;
 }
 
+// Scheduled runway closure NOTAMs (e.g. the Changi "RWY ... CLOSURE SCHEDULE"
+// AIP supplement): each runway has its own "BTN 1730-2130UTC ON EVERY SUN AND
+// WED" line. Only the runways actually closed within the flight's NOTAM
+// window (flight time +/- 1 h, UTC) are highlighted: the runway line and its
+// closure paragraph.
+// Returns null for other NOTAMs, else the rows to highlight (may be empty).
+function scheduledClosureRows(notam) {
+    if (!/CLOSURE\s+SCHEDULE/i.test(notam.text) || !/\bON\s+EVERY\b/i.test(notam.text)) {
+        return null;
+    }
+
+    const flightTime = notam.airportType === "departure" ? depDateTime : arrDateTime;
+    if (!flightTime) return null;
+
+    const winStart = flightTime.getTime() - 3600000;
+    const winEnd = flightTime.getTime() + 3600000;
+
+    const DAY = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 };
+
+    const closedInWindow = (from, to, days) => {
+        // every UTC day from the day before the window to the window's last day
+        const d0 = new Date(winStart);
+        d0.setUTCHours(0, 0, 0, 0);
+        d0.setUTCDate(d0.getUTCDate() - 1);
+
+        for (let d = d0.getTime(); d <= winEnd; d += 86400000) {
+            if (!days.includes(new Date(d).getUTCDay())) continue;
+
+            const start = d + (+from.slice(0, 2) * 60 + +from.slice(2)) * 60000;
+            let end = d + (+to.slice(0, 2) * 60 + +to.slice(2)) * 60000;
+            if (end <= start) end += 86400000;          // past midnight
+
+            if (start < winEnd && end > winStart) return true;
+        }
+        return false;
+    };
+
+    // runway sub-headings, and the lettered / numbered paragraphs under them
+    const sections = [];
+    let rwy = null, item = null;
+
+    for (const row of notam.rows) {
+        const t = row.text.trim().toUpperCase();
+
+        if (/^RWY\s+\d{2}[LCR]?\/\d{2}[LCR]?$/.test(t)) {
+            rwy = { heading: row, items: [] };
+            sections.push(rwy);
+            item = null;
+            continue;
+        }
+
+        if (/^([A-Z]|[IVX]+)\.\s/.test(t) && rwy) {
+            item = { rows: [row], text: t };
+            rwy.items.push(item);
+            continue;
+        }
+
+        // a plain heading ("ADDITIONAL INSPECTION AND MAINTENANCE CLOSURES")
+        // ends the runway section
+        if (/^[A-Z ]+$/.test(t) && t.split(/\s+/).length >= 3 &&
+            !/\b(SUN|MON|TUE|WED|THU|FRI|SAT)\b/.test(t)) {
+            rwy = null;
+            item = null;
+            continue;
+        }
+
+        if (item) { item.rows.push(row); item.text += " " + t; }
+    }
+
+    const out = [];
+
+    for (const sec of sections) {
+        for (const it of sec.items) {
+            const m = it.text.match(
+                /BTN\s+(\d{4})\s*-\s*(\d{4})\s*UTC\s+ON\s+EVERY\s+((?:SUN|MON|TUE|WED|THU|FRI|SAT)(?:\s*(?:,|AND|&)\s*(?:SUN|MON|TUE|WED|THU|FRI|SAT))*)/
+            );
+            if (!m) continue;
+
+            const days = m[3].match(/SUN|MON|TUE|WED|THU|FRI|SAT/g).map(d => DAY[d]);
+
+            if (closedInWindow(m[1], m[2], days)) {
+                if (!out.includes(sec.heading)) out.push(sec.heading);
+                out.push(...it.rows);
+            }
+        }
+    }
+
+    return out;
+}
+
 function parseNotamValidity(validString) {
     const match = validString.match(
         /VALID:\s+(\d{2}-[A-Z]{3}-\d{2})\s+(\d{4})\s*-\s*(PERM|UFN|\d{2}-[A-Z]{3}-\d{2}\s+\d{4})/i
@@ -9880,11 +9970,21 @@ for (let i = 0; i < pagesToRender.length; i++) {
                 fires = (rowHasA && rowHasB) || (rowHasA && nextHasB) || (rowHasB && nextHasA);
             }
 
-            if (!fires)
+            // Scheduled runway closures: only the runways closed around the
+            // flight time (nothing if none is)
+            const scheduled = scheduledClosureRows(notam);
+
+            if (scheduled) {
+                if (!scheduled.length)
+                    continue;
+            } else if (!fires) {
                 continue;
+            }
 
             // What: the whole NOTAM, header line included, one band per line
-            const allRows = [notam.headerRow, ...notam.rows].filter(Boolean);
+            const allRows = scheduled
+                ? [notam.headerRow, ...scheduled].filter(Boolean)
+                : [notam.headerRow, ...notam.rows].filter(Boolean);
 
             for (const row of allRows) {
                 const its = row.items.filter(it => it.page === pageNum && it.text !== "");

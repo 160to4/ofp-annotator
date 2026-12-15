@@ -5115,10 +5115,11 @@ if (
             }
 
             let next = "";
+            let nextIdx = -1;
 
             for (let j = i + 1; j < items.length; j++) {
                 next = (items[j].str || "").trim();
-                if (next !== "") break;
+                if (next !== "") { nextIdx = j; break; }
             }
 
             if (token === "DEPARTURE AIRPORT") {
@@ -5140,6 +5141,15 @@ if (
 
                 const t = item.transform;
 
+                // header line ("SX171/26 VALID: ..."), highlighted with the body
+                const headerItems = [item, items[nextIdx]].filter(Boolean).map(it => ({
+                    text: (it.str || "").trim(),
+                    tx: it.transform[4] * scale,
+                    ty: viewport.height - (it.transform[5] * scale),
+                    width: it.width * scale,
+                    page: p
+                }));
+
                 currentNotam = {
                     id: token,
                     airportType,
@@ -5149,6 +5159,7 @@ if (
                     tx: t[4] * scale,
                     ty: viewport.height - (t[5] * scale),
                     width: item.width * scale,
+                    headerRow: { page: p, y: headerItems[0].ty, items: headerItems },
                     rows: []
                 };
 
@@ -9845,91 +9856,64 @@ for (let i = 0; i < pagesToRender.length; i++) {
         }
 
         // The same NOTAM can be extracted twice (e.g. across a page break),
-        // so each text item is highlighted only once.
+        // so each line is highlighted only once.
         const highlightedItems = new Set();
 
         for (const notam of extractedNotams) {
             if (!shouldHighlightNotam(notam))
                 continue;
 
-            for (let r = 0; r < notam.rows.length; r++) {
-                const row = notam.rows[r];
-                const nextRow = notam.rows[r + 1];
+            // Which NOTAMs: a keyword pair on one line or on two adjacent
+            // lines (A+B on a line, A then B, or B then A).
+            let fires = false;
 
-                const rowUpper = row.text.toUpperCase();
+            for (let r = 0; r < notam.rows.length && !fires; r++) {
+                const rowUpper = notam.rows[r].text.toUpperCase();
+                const nextRow = notam.rows[r + 1];
                 const nextUpper = nextRow ? nextRow.text.toUpperCase() : "";
 
                 const rowHasA = containsKeyword(rowUpper, GROUP_A);
                 const rowHasB = containsKeyword(rowUpper, GROUP_B);
+                const nextHasA = !!nextRow && containsKeyword(nextUpper, GROUP_A);
+                const nextHasB = !!nextRow && containsKeyword(nextUpper, GROUP_B);
 
-                const nextHasA = nextRow && containsKeyword(nextUpper, GROUP_A);
-                const nextHasB = nextRow && containsKeyword(nextUpper, GROUP_B);
+                fires = (rowHasA && rowHasB) || (rowHasA && nextHasB) || (rowHasB && nextHasA);
+            }
 
-                let rowsToHighlight = [];
+            if (!fires)
+                continue;
 
-                // Rule 1: Current row contains both A and B
-                if (rowHasA && rowHasB) {
-                    rowsToHighlight = [row];
-                }
-                // Rule 2: Current row has A, next row has B
-                else if (rowHasA && nextHasB) {
-                    rowsToHighlight = [row, nextRow];
+            // What: the whole NOTAM, header line included, one band per line
+            const allRows = [notam.headerRow, ...notam.rows].filter(Boolean);
 
-                    // Skip next row since it has already been highlighted
-                    r++;
-                }
-                // Rule 3: Current row has B, next row has A
-                else if (rowHasB && nextHasA) {
-                    rowsToHighlight = [row, nextRow];
+            for (const row of allRows) {
+                const its = row.items.filter(it => it.page === pageNum && it.text !== "");
+                if (!its.length)
+                    continue;
 
-                    // Skip next row since it has already been highlighted
-                    r++;
-                }
+                const x0 = Math.min(...its.map(it => it.tx));
+                const x1 = Math.max(...its.map(it => it.tx + it.width));
+                const y = its[0].ty;
 
-                ///console.log(`${notam.id}`, {
-                    ///row1: row.text,
-                    ///row2: nextRow?.text || "(none)",
-                    ///rowHasA,
-                   /// owHasB,
-                    ///nextHasA,
-                    ///nextHasB,
-                    ///highlight: rowsToHighlight.length > 0
-                ///});
+                const hKey = `${pageNum}|${Math.round(x0)}|${Math.round(y)}`;
 
-                for (const highlightRow of rowsToHighlight) {
-                    for (const item of highlightRow.items) {
-                        if (item.page !== pageNum)
-                            continue;
+                if (highlightedItems.has(hKey))
+                    continue;
 
-                        const hKey = `${item.page}|${Math.round(item.tx)}|${Math.round(item.ty)}|${Math.round(item.width)}`;
+                highlightedItems.add(hKey);
 
-                        if (highlightedItems.has(hKey))
-                            continue;
+                notamHighlights.push({
+                    page: pageNum - 1,
+                    x: x0,
+                    y,
+                    width: x1 - x0,
+                    height: 18,
+                });
 
-                        highlightedItems.add(hKey);
-
-                        octx.save();
-
-                        notamHighlights.push({
-                            page: item.page - 1,
-                            x: item.tx,
-                            y: item.ty,
-                            width: item.width,
-                            height: 18,
-                        });
-
-                        octx.fillStyle = "rgba(255,235,59,0.45)";
-
-                        octx.fillRect(
-                            item.tx - 2,
-                            item.ty - 12,
-                            item.width + 4,
-                            18
-                        );
-
-                        octx.restore();
-                    }
-                }
+                octx.save();
+                octx.fillStyle = "rgba(255,235,59,0.45)";
+                octx.fillRect(x0 - 2, y - 12, x1 - x0 + 4, 18);
+                octx.restore();
             }
         }
 

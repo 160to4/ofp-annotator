@@ -2110,6 +2110,51 @@ let dep = "";
 let arr = "";
 let date = "";
 
+// <DEP><DEST><DATE> <FLIGHT TIME> <PLAN NUMBER> <REG>, e.g.
+// "SINAMS21NOV26 13.50 80 SWS" (export file name, without ".pdf"); null
+// until the OFP has been read
+function ofpBaseName() {
+    if (!(dep && arr && date)) return null;
+
+    // "PLAN 80/1/1" -> "80" (the plan number only)
+    const cleanPlanNumber =
+        String(window.planNumber || "").match(/PLAN\s*(\d+)/i)?.[1] || "";
+
+    // last 3 characters of the registration (9VSWS -> SWS)
+    const regSuffix = String(window.aircraftRegistration || "").slice(-3);
+
+    return `${dep}${arr}${date} ${window.burnoffTime} ${cleanPlanNumber} ${regSuffix}`;
+}
+
+// Log the OFP that was loaded as a GoatCounter event (dashboard:
+// https://160to4.goatcounter.com). Only when online and GoatCounter isn't
+// blocked; never holds up the tool.
+function logOfpRun() {
+    try {
+        const name = ofpBaseName();
+        if (!name) return;
+
+        const send = () => window.goatcounter.count({
+            path: `ofp: ${name}`,
+            title: name,
+            event: true
+        });
+
+        if (window.goatcounter && window.goatcounter.count) {
+            send();
+        } else {
+            // count.js loads async: give it a few seconds
+            let tries = 0;
+            const t = setInterval(() => {
+                if (window.goatcounter && window.goatcounter.count) { clearInterval(t); send(); }
+                else if (++tries > 20) clearInterval(t);
+            }, 500);
+        }
+    } catch (e) {
+        console.warn("OFP log", e);
+    }
+}
+
 let sidOutputPage = null;
 let atcOutputPage = null;
 let wxOutputPage = null;
@@ -13974,6 +14019,8 @@ for (let i = 0; i < pagesToRender.length; i++) {
     }
 
     renderExtractionWarnings();
+
+    logOfpRun();
 });
 
 document.getElementById("downloadBtn").addEventListener("click", async () => {
@@ -15429,18 +15476,7 @@ document.getElementById("downloadBtn").addEventListener("click", async () => {
 
     const bytes = await exportDoc.save();
 
-    // "PLAN 80/1/1" -> "80" (the plan number only)
-    const cleanPlanNumber =
-        String(window.planNumber || "").match(/PLAN\s*(\d+)/i)?.[1] || "";
-
-    // last 3 characters of the registration (9VSWS -> SWS)
-    const regSuffix = String(window.aircraftRegistration || "").slice(-3);
-
-    // <DEP><DEST><DATE> <FLIGHT TIME> <PLAN NUMBER> <REG>, e.g. "SINAMS21NOV26 13.50 80 SWS.pdf"
-    const fileName =
-        dep && arr && date
-            ? `${dep}${arr}${date} ${window.burnoffTime} ${cleanPlanNumber} ${regSuffix}.pdf`
-            : "Annotated_OFP.pdf";
+    const fileName = ofpBaseName() ? `${ofpBaseName()}.pdf` : "Annotated_OFP.pdf";
 
     const blob = new Blob([bytes], {
         type: "application/pdf"

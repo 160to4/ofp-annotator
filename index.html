@@ -10331,8 +10331,10 @@ for (let i = 0; i < pagesToRender.length; i++) {
             // Only look on page 1, and stop once found (planNumber is a per-page
             // local, so guard with window.planNumber). Otherwise page 2's
             // "PLAN TEMP P028 PLAN QNH ..." line gets picked up as the plan number.
+            // "PLAN" must be followed by the number ("PLAN 11/0/1"): the
+            // REMARKS line can read "PLAN VIA UPR".
             if (pageNum === 1 && !window.planNumber) {
-                if (upper.startsWith("PLAN ")) {
+                if (/^\s*PLAN\s+\d/.test(upper)) {
                     planNumber = str;
                     window.planNumber = str;
 

@@ -7529,8 +7529,9 @@ function getDecompressionPages(pdfPath, startPage, endPage){
 async function findDecompressionProfiles(highGroundWaypoints, airways){
     const PDF_PATH = "./decompression_profiles.pdf";
 
-    const START_PAGE = 13;
-    const END_PAGE = 30;
+    // Quick Search Table + legend pages (01 DEC 2026 revision)
+    const START_PAGE = 12;
+    const END_PAGE = 23;
 
     const matches = [];
     const highGroundWaypointSet = new Set(highGroundWaypoints);

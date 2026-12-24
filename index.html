@@ -2075,6 +2075,7 @@ let crewBulletinAnnotation = null;
 let pageTitleAnnotations = [];
 let notamHighlights = [];
 let notamExtraPages = [];
+let natTrackPages = [];   // NAT track message pages (westbound/eastbound OTS) kept in the export
 let intamPdfAnnotations = [];
 const intamAgeAnnotations = [];
 
@@ -2294,6 +2295,7 @@ function resetState() {
     pageTitleAnnotations = [];
     notamHighlights = [];
     notamExtraPages = [];
+    natTrackPages = [];
     intamPdfAnnotations = [];
     intamAgeAnnotations.length = 0;
     forecastWaypointHighlights = [];
@@ -2679,6 +2681,28 @@ fileInput.addEventListener("change", async (e) => {
         ) {
             weatherChartsPage = Math.min(p + 1, pdf.numPages);
         }
+    }
+
+    ///NAT TRACK MESSAGE PAGES
+    // The OTS message (WESTBND / EASTBND TRACKS + notes) sits in "Additional Info",
+    // straight before the Airport WX List: keep from its first page up to the WX list.
+    {
+        const isTrackPage = p => /\b(WESTBND|EASTBND) TRACKS\b/.test(pages[p - 1]?.upperText || "");
+        let first = null, last = null;
+        for (let p = 1; p <= pages.length; p++) {
+            if (isTrackPage(p)) {
+                if (first === null) first = p;
+                last = p;
+            }
+        }
+        if (first !== null) {
+            let end = last;
+            // the notes after the last track list run on until the WX list starts
+            if (Number.isInteger(wxStartPage) && wxStartPage > last && wxStartPage - last <= 3)
+                end = wxStartPage - 1;
+            for (let p = first; p <= end; p++) natTrackPages.push(p);
+        }
+        console.log("NAT TRACK PAGES:", natTrackPages.join(",") || "none");
     }
 
     ///LEGS EXTRACTION (VWS + HIGH GROUND + CLB)
@@ -4796,6 +4820,13 @@ if (
     !pagesToRender.includes(atcFlightPlanPage)
 ) {
     pagesToRender.push(atcFlightPlanPage);
+}
+
+// NAT track message pages
+for (const p of natTrackPages) {
+    if (!pagesToRender.includes(p)) {
+        pagesToRender.push(p);
+    }
 }
 
 if (
@@ -13942,6 +13973,7 @@ for (let i = 0; i < pagesToRender.length; i++) {
         [1,                   planTitle],
         [annotationPageNum,   "ADDITIONAL INFO"],
         [atcFlightPlanPage,   "ATC FLIGHT PLAN"],
+        [natTrackPages[0] ?? null, "NAT TRACKS"],
         [sidPage,             "ROUTE LEGS"],
         [edtoStartPage,       "EDTO INFORMATION"],
         [airportWxStartPage,  "WEATHER/TAF"],
@@ -15111,6 +15143,11 @@ document.getElementById("downloadBtn").addEventListener("click", async () => {
     // Keep ATC Flight Plan page
     if (atcFlightPlanPage !== null) {
         pagesToKeep.push(atcFlightPlanPage - 1);
+    }
+
+    // Keep the NAT track message pages (straight after the ATC flight plan, as in the OFP)
+    for (const p of natTrackPages) {
+        pagesToKeep.push(p - 1);
     }
 
     // Keep WX pages

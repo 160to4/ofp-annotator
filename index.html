@@ -1587,6 +1587,34 @@ function makeFlightDate(dateStr, timeStr) {
 }
 
 // Parses OFP dates such as "24MAR26" (browsers cannot parse this directly)
+// NAT track check: compare the OFP route with the selected track from the track message.
+// Routes are usually filed as "<entry> NATx <exit>", so accept that when the letter,
+// entry and exit all match; a spelled-out route must contain the whole track.
+function natTrackCheck(natTrackRoute, routeWaypoints, natsTrack) {
+    const trackPts = natTrackRoute.join(" ").toUpperCase().trim().split(/\s+/).filter(Boolean);
+    const route = routeWaypoints.map(t => String(t).toUpperCase());
+    const routeString = route.join(" ");
+
+    if (trackPts.length && (" " + routeString + " ").includes(" " + trackPts.join(" ") + " "))
+        return "NAT TRK CORRECT";
+
+    const natIdx = route.findIndex(t => /^NAT[A-Z]$/.test(t));
+    if (natIdx === -1)
+        return "NAT TRK WRONG";
+
+    // Track filed by designator but the track message could not be read
+    if (trackPts.length < 2 || typeof natsTrack !== "string")
+        return "MANUAL CHECK REQUIRED";
+
+    const letterOk = route[natIdx] === "NAT" + natsTrack.toUpperCase();
+    const entryOk = route[natIdx - 1] === trackPts[0];
+    const exitOk = route[natIdx + 1] === trackPts[trackPts.length - 1];
+
+    if (letterOk && entryOk && exitOk)
+        return "NAT TRK CORRECT";
+    return "NAT TRK WRONG";
+}
+
 function parseOfpDate(dateStr) {
     const months = {
         JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5,
@@ -10283,13 +10311,7 @@ for (let i = 0; i < pagesToRender.length; i++) {
 
             let natTrackResult = "";
 
-            if (natRouteString && routeString.includes(natRouteString)) {
-                natTrackResult = "NAT TRK CORRECT";
-            } else if (routeWaypoints.some(token => /^NAT[A-Z]$/i.test(token))) {
-                natTrackResult = "MANUAL CHECK REQUIRED";
-            } else {
-                natTrackResult = "NAT TRK WRONG";
-            }
+            natTrackResult = natTrackCheck(natTrackRoute, routeWaypoints, natsTrack);
 
             console.log("FINAL NAT TRACK RESULT:", natTrackResult);
         }
@@ -13135,20 +13157,8 @@ for (let i = 0; i < pagesToRender.length; i++) {
 
             let natTrackResult = "";
 
-            // 1. Check if the NAT track route is contained within routeWaypoints
-            if (natRouteString && routeString.includes(natRouteString)) {
-                natTrackResult = "NAT TRK CORRECT";
-            }
-
-            // 2. Check if routeWaypoints contains NAT followed by any letter
-            else if (routeWaypoints.some(token => /^NAT[A-Z]$/i.test(token))) {
-                natTrackResult = "MANUAL CHECK REQUIRED";
-            }
-
-            // 3. Otherwise, the NAT track is wrong
-            else {
-                natTrackResult = "NAT TRK WRONG";
-            }
+            // Whole track in the route, or "<entry> NATx <exit>" matching the selected track
+            natTrackResult = natTrackCheck(natTrackRoute, routeWaypoints, natsTrack);
 
             // -----------------------------
             // NATS TRACK HIGHLIGHTS - PREVIEW

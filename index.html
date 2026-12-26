@@ -2074,6 +2074,7 @@ let summaryLastPage = null;      // 1-based last page of the summary block
 let crewBulletinAnnotation = null;
 let pageTitleAnnotations = [];
 let notamHighlights = [];
+let notamUnderlines = [];   // red underlines under NOTAM keywords (canvas px, baseline + 3)
 let natTrackBlockHighlights = [];   // selected NAT track block in the track message (canvas px)
 let notamExtraPages = [];
 let natTrackPages = [];   // NAT track message pages (westbound/eastbound OTS) kept in the export
@@ -2295,6 +2296,7 @@ function resetState() {
     crewBulletinAnnotation = null;
     pageTitleAnnotations = [];
     notamHighlights = [];
+    notamUnderlines = [];
     natTrackBlockHighlights = [];
     notamExtraPages = [];
     natTrackPages = [];
@@ -5560,7 +5562,11 @@ function notamKeywordSegments(notam) {
         const c = chars[i].ch;
 
         if (c === "." && (i + 1 >= chars.length || /[\s\n]/.test(chars[i + 1].ch))) {
-            // not a decimal / abbreviation like "1.1" or "U.S."
+            // not a decimal / abbreviation like "1.1" or "U.S.", and not a
+            // reference number after a full stop on the same line ("ICAO DOC. 9365")
+            let k = i + 1;
+            while (k < chars.length && chars[k].ch === " ") k++;
+            if (k > i + 1 && k < chars.length && /\d/.test(chars[k].ch)) continue;
             starts.push(i + 1);
         } else if (c === "\n") {
             const prev = rows[chars[i].row - 1].text.trim();
@@ -5573,6 +5579,7 @@ function notamKeywordSegments(notam) {
 
     const segs = [];
     let carry = false;       // the sentence before qualified
+    let listLeft = 0;        // lines still to take from a list after a qualifying "...:" sentence
     for (let s = 0; s + 1 < starts.length; s++) {
         const a = starts[s], b = starts[s + 1];
         if (b <= a) continue;
@@ -5580,11 +5587,37 @@ function notamKeywordSegments(notam) {
         if (!text.trim()) continue;
 
         // a sentence with the pair; or, straight after one, a follow-on
-        // with a status word ("CAT B INCREASED TO 375 (386)")
+        // with a status word ("CAT B INCREASED TO 375 (386)"); or an item of
+        // the list that a qualifying sentence ending in ":" introduces
+        // ("THE FLW TWY AND TXL CLSD DUE WIP:" -> "TWY E BTN TWY E3 AND TWY F5")
         const hasB = containsKeyword(text, GROUP_B);
-        const qualifies = (containsKeyword(text, GROUP_A) && hasB) || (carry && hasB);
+        const hasPair = containsKeyword(text, GROUP_A) && hasB;
+        const inList = listLeft > 0 && !/:\s*$/.test(text);
+        const qualifies = hasPair || (carry && hasB) || inList;
         carry = qualifies;
+        if (qualifies && /:\s*$/.test(text)) listLeft = 10;
+        else if (inList && !hasPair) listLeft--;
+        else listLeft = 0;
         if (!qualifies) continue;
+
+        // red underline under each keyword of the pair
+        for (const kw of [...GROUP_A, ...GROUP_B]) {
+            const re = new RegExp(`\\b${kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")}\\b`, "gi");
+            for (const m of text.matchAll(re)) {
+                const ul = new Map();
+                for (let i = a + m.index; i < a + m.index + m[0].length; i++) {
+                    const c = chars[i];
+                    if (c.x0 === null || /\s/.test(c.ch)) continue;
+                    const e = ul.get(c.row) || { x0: Infinity, x1: -Infinity, item: c.item };
+                    e.x0 = Math.min(e.x0, c.x0);
+                    e.x1 = Math.max(e.x1, c.x1);
+                    ul.set(c.row, e);
+                }
+                for (const [, e] of ul) {
+                    segs.push({ page: e.item.page, y: e.item.ty, x0: e.x0, x1: e.x1, underline: true });
+                }
+            }
+        }
 
         // one band per line: first to last visible character of the sentence
         const perRow = new Map();
@@ -10209,6 +10242,25 @@ for (let i = 0; i < pagesToRender.length; i++) {
             for (const sg of segs) {
                 if (sg.page !== pageNum)
                     continue;
+
+                // keyword underline (red), preview + final PDF
+                if (sg.underline) {
+                    const uKey = `U|${pageNum}|${Math.round(sg.x0)}|${Math.round(sg.y)}`;
+                    if (highlightedItems.has(uKey)) continue;
+                    highlightedItems.add(uKey);
+
+                    notamUnderlines.push({ page: pageNum - 1, x: sg.x0, y: sg.y + 3, width: sg.x1 - sg.x0 });
+
+                    octx.save();
+                    octx.strokeStyle = "rgba(220,0,0,0.95)";
+                    octx.lineWidth = 1.5;
+                    octx.beginPath();
+                    octx.moveTo(sg.x0, sg.y + 3);
+                    octx.lineTo(sg.x1, sg.y + 3);
+                    octx.stroke();
+                    octx.restore();
+                    continue;
+                }
 
                 const hKey = `${pageNum}|${Math.round(sg.x0)}|${Math.round(sg.y)}`;
 
@@ -15366,6 +15418,20 @@ document.getElementById("downloadBtn").addEventListener("click", async () => {
             opacity: 0.45
         });
     }
+
+    for (const u of notamUnderlines) {
+        const exportPageIndex = pageMap[u.page];
+        if (exportPageIndex === undefined) continue;
+        const page = exportDoc.getPages()[exportPageIndex];
+        const y = page.getHeight() - u.y / 1.5;
+        page.drawLine({
+            start: { x: u.x / 1.5, y },
+            end: { x: (u.x + u.width) / 1.5, y },
+            thickness: 1,
+            color: PDFLib.rgb(0.86, 0, 0)
+        });
+    }
+
 
     if (tocAnnotation) {
         const page = exportDoc.getPages()[0];

@@ -6405,10 +6405,11 @@ function extractRunways(pages) {
     const items = pages[0].items;
     const runways = [];
 
+    // every ICAO/RWY on page 1, in order: the route line "VHHH/07R ... WSSS/02L"
+    // can be a single text item, so take all matches in an item, not just the
+    // first (otherwise the arrival falls through to an alternate, "WMKK/14L")
     for (const item of items) {
-        const match = item.str.match(/[A-Z]{4}\/(\d{2}[LRC]?)/);
-
-        if (match) {
+        for (const match of item.str.matchAll(/\b[A-Z]{4}\/(\d{2}[LRC]?)\b/g)) {
             runways.push(match[1]);
         }
     }
